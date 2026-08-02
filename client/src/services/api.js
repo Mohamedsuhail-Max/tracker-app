@@ -22,9 +22,13 @@ export const api = {
   
   getHabits: () => request('/habits'),
   createHabit: (habit) => request('/habits', { method: 'POST', body: JSON.stringify(habit) }),
-  toggleHabitLog: (habitId, date, completed) => request(`/habits/${habitId}/logs`, { method: 'POST', body: JSON.stringify({ date, completed }) }),
+  deleteHabit: (id) => request(`/habits/${id}`, { method: 'DELETE' }),
+  toggleHabitLog: (habitId, date, completed, value) => request(`/habits/${habitId}/logs`, { method: 'POST', body: JSON.stringify({ date, completed, value }) }),
   
   getGoals: () => request('/goals'),
   createGoal: (goal) => request('/goals', { method: 'POST', body: JSON.stringify(goal) }),
   toggleGoal: (goalId, isCompleted) => request(`/goals/${goalId}`, { method: 'PUT', body: JSON.stringify({ isCompleted }) }),
+  
+  getWeeklyAnalytics: () => request('/analytics/weekly'),
+  getMonthlyAnalytics: () => request('/analytics/monthly'),
 };

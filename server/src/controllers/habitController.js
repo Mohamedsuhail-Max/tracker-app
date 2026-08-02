@@ -14,13 +14,14 @@ const getHabits = async (req, res) => {
 
 const createHabit = async (req, res) => {
   try {
-    const { name, description } = req.body;
+    const { name, description, unit } = req.body;
     if (!name) return res.status(400).json({ error: 'Habit name is required' });
 
     const habit = await prisma.habit.create({
       data: {
         name,
         description,
+        unit: unit || null,
         userId: req.user.userId
       }
     });
@@ -33,11 +34,11 @@ const createHabit = async (req, res) => {
 const updateHabit = async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, description } = req.body;
+    const { name, description, unit } = req.body;
 
     const habit = await prisma.habit.updateMany({
       where: { id, userId: req.user.userId },
-      data: { name, description }
+      data: { name, description, unit }
     });
     if (habit.count === 0) return res.status(404).json({ error: 'Habit not found or unauthorized' });
 
@@ -50,9 +51,6 @@ const updateHabit = async (req, res) => {
 const deleteHabit = async (req, res) => {
   try {
     const { id } = req.params;
-    // Prisma does not automatically delete related logs for deleteMany if onDelete cascade is not configured.
-    // It's safer to delete logs first or use interactive transaction, but for this MVP we'll just delete the habit (foreign keys allow it or we'll add cascade).
-    // Let's add cascade in schema later or manually delete logs:
     await prisma.habitLog.deleteMany({ where: { habitId: id }});
     
     const habit = await prisma.habit.deleteMany({
@@ -83,7 +81,7 @@ const getLogs = async (req, res) => {
 const toggleLog = async (req, res) => {
   try {
     const { id } = req.params; // habitId
-    const { date, completed } = req.body;
+    const { date, completed, value } = req.body;
     
     if (!date) return res.status(400).json({ error: 'Date is required' });
 
@@ -92,6 +90,11 @@ const toggleLog = async (req, res) => {
     const habit = await prisma.habit.findFirst({ where: { id, userId: req.user.userId } });
     if (!habit) return res.status(404).json({ error: 'Habit not found or unauthorized' });
 
+    const numValue = value !== undefined && value !== null ? parseFloat(value) : null;
+    const isCompleted = completed !== undefined 
+      ? completed 
+      : (numValue !== null && numValue > 0);
+
     const log = await prisma.habitLog.upsert({
       where: {
         habitId_date: {
@@ -99,11 +102,15 @@ const toggleLog = async (req, res) => {
           date: parsedDate
         }
       },
-      update: { completed },
+      update: { 
+        completed: isCompleted,
+        value: numValue
+      },
       create: {
         habitId: id,
         date: parsedDate,
-        completed
+        completed: isCompleted,
+        value: numValue
       }
     });
 
