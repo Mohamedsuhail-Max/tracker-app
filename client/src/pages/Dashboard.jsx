@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { api } from '../services/api';
+import { toLocalDateString, formatDisplayDate } from '../utils/date';
 import { Activity, CheckCircle, Target, Flame } from 'lucide-react';
 
 export default function Dashboard() {
@@ -8,26 +9,31 @@ export default function Dashboard() {
   const [weeklyAnalytics, setWeeklyAnalytics] = useState(null);
   const [monthlyAnalytics, setMonthlyAnalytics] = useState(null);
 
+  const todayStr = toLocalDateString();
+  const displayDate = formatDisplayDate();
+
   useEffect(() => {
     Promise.all([
       api.getHabits(),
       api.getGoals(),
-      api.getWeeklyAnalytics(),
-      api.getMonthlyAnalytics()
+      api.getWeeklyAnalytics(todayStr),
+      api.getMonthlyAnalytics(todayStr)
     ]).then(([h, g, w, m]) => {
       setHabits(h);
       setGoals(g);
       setWeeklyAnalytics(w);
       setMonthlyAnalytics(m);
     }).catch(console.error);
-  }, []);
+  }, [todayStr]);
 
-  const todayStr = new Date().toISOString().split('T')[0];
   const todayHabits = habits.filter(h => h.logs?.some(l => l.date.startsWith(todayStr) && l.completed));
 
   return (
     <div>
-      <h1 style={{ marginBottom: '2rem' }}>Dashboard</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '2rem' }}>
+        <h1 style={{ margin: 0 }}>Dashboard</h1>
+        <span style={{ color: 'var(--text-secondary)', fontSize: '0.95rem' }}>{displayDate}</span>
+      </div>
       
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '1.5rem', marginBottom: '3rem' }}>
         <div className="card" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>

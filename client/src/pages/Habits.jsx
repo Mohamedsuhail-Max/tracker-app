@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { api } from '../services/api';
-import { Plus, Check, X, Trash2, Flame } from 'lucide-react';
+import { toLocalDateString, formatDisplayDate } from '../utils/date';
+import { Plus, Check, X, Trash2, Flame, Save, RotateCcw, Pencil } from 'lucide-react';
 
 const CATEGORY_COLORS = [
   '#3b82f6', // Blue
@@ -49,12 +50,41 @@ function CircularProgress({ percentage, color, size = 24 }) {
   );
 }
 
+const DEFAULT_START_DATE = '2027-01-01';
+
 export default function Habits() {
   const [habits, setHabits] = useState([]);
   const [selectedHabitId, setSelectedHabitId] = useState(null);
   const [newHabitName, setNewHabitName] = useState('');
   const [newHabitUnit, setNewHabitUnit] = useState('');
+  const [startDate, setStartDate] = useState(
+    () => localStorage.getItem('habitGridStartDate') || DEFAULT_START_DATE
+  );
+  const [pendingChanges, setPendingChanges] = useState({});
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState('');
+  const [editingHabitId, setEditingHabitId] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editUnit, setEditUnit] = useState('');
+  const [isUpdatingHabit, setIsUpdatingHabit] = useState(false);
   const [error, setError] = useState('');
+
+  const pendingCount = Object.keys(pendingChanges).length;
+
+  useEffect(() => {
+    const handleBeforeUnload = (e) => {
+      if (Object.keys(pendingChanges).length > 0) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [pendingChanges]);
+
+  useEffect(() => {
+    localStorage.setItem('habitGridStartDate', startDate);
+  }, [startDate]);
 
   useEffect(() => {
     loadHabits();
@@ -88,26 +118,109 @@ export default function Habits() {
     }
   };
 
-  const handleDelete = async (id) => {
+  const handleDelete = async (habit) => {
+    const confirmed = window.confirm(`Remove "${habit.name}" and its logs?`);
+    if (!confirmed) return;
+
     try {
-      if (selectedHabitId === id) setSelectedHabitId(null);
-      await api.deleteHabit(id);
+      await api.deleteHabit(habit.id);
+      if (selectedHabitId === habit.id) setSelectedHabitId(null);
+      if (editingHabitId === habit.id) setEditingHabitId(null);
+      setPendingChanges(prev => {
+        const next = { ...prev };
+        Object.keys(next).forEach(key => {
+          if (key.startsWith(`${habit.id}::`)) delete next[key];
+        });
+        return next;
+      });
+      setError('');
       loadHabits();
     } catch (e) {
       console.error(e);
+      setError(e.message);
     }
   };
 
-  const handleToggleCheckbox = async (habitId, dateStr, currentlyCompleted) => {
+  const handleStartEdit = (habit) => {
+    setEditingHabitId(habit.id);
+    setEditName(habit.name);
+    setEditUnit(habit.unit || '');
+    setError('');
+  };
+
+  const handleCancelEdit = () => {
+    setEditingHabitId(null);
+    setEditName('');
+    setEditUnit('');
+  };
+
+  const handleSaveEdit = async (habitId) => {
+    if (!editName.trim() || isUpdatingHabit) return;
+
+    setIsUpdatingHabit(true);
+    setError('');
     try {
-      await api.toggleHabitLog(habitId, dateStr, !currentlyCompleted, null);
-      loadHabits();
+      const normalizedUnit = editUnit || null;
+      await api.updateHabit(habitId, { name: editName.trim(), unit: normalizedUnit });
+      const prevHabit = habits.find(h => h.id === habitId);
+      if (prevHabit && (prevHabit.unit || null) !== normalizedUnit) {
+        setPendingChanges(prev => {
+          const next = { ...prev };
+          Object.keys(next).forEach(key => {
+            if (key.startsWith(`${habitId}::`)) delete next[key];
+          });
+          return next;
+        });
+      }
+      setEditingHabitId(null);
+      await loadHabits();
+      setSaveMessage(`Updated "${editName.trim()}"`);
     } catch (e) {
       console.error(e);
+      setError(e.message);
+    } finally {
+      setIsUpdatingHabit(false);
     }
   };
 
-  const handleToggleMeasurable = async (habitId, dateStr, currentVal, unitName) => {
+  const getSavedLogForDate = (habit, dateStr) => {
+    if (!habit || !habit.logs) return null;
+    return habit.logs.find(l => {
+      const logDateStr = new Date(l.date).toISOString().split('T')[0];
+      return logDateStr === dateStr;
+    }) || null;
+  };
+
+  const stageChange = (habitId, dateStr, completed, value) => {
+    const key = `${habitId}::${dateStr}`;
+    const habit = habits.find(h => h.id === habitId);
+    const saved = getSavedLogForDate(habit, dateStr);
+    const savedCompleted = saved ? Boolean(saved.completed) : false;
+    const savedValue = saved && saved.value !== null && saved.value !== undefined ? saved.value : null;
+    const normalizedValue = value !== undefined && value !== null ? value : null;
+
+    setSaveMessage('');
+    setError('');
+    setPendingChanges(prev => {
+      const next = { ...prev };
+      const matchesSaved = habit?.unit
+        ? (savedValue || 0) === (normalizedValue || 0)
+        : savedCompleted === Boolean(completed);
+
+      if (matchesSaved) {
+        delete next[key];
+      } else {
+        next[key] = { habitId, date: dateStr, completed: Boolean(completed), value: normalizedValue };
+      }
+      return next;
+    });
+  };
+
+  const handleToggleCheckbox = (habitId, dateStr, currentlyCompleted) => {
+    stageChange(habitId, dateStr, !currentlyCompleted, null);
+  };
+
+  const handleToggleMeasurable = (habitId, dateStr, currentVal, unitName) => {
     const promptMsg = `Enter ${unitName || 'value'} for ${dateStr}:`;
     const input = window.prompt(promptMsg, currentVal > 0 ? currentVal : '');
     
@@ -115,40 +228,58 @@ export default function Habits() {
 
     const num = parseFloat(input.trim());
     if (isNaN(num) || num <= 0) {
-      try {
-        await api.toggleHabitLog(habitId, dateStr, false, 0);
-        loadHabits();
-      } catch (e) {
-        console.error(e);
-      }
+      stageChange(habitId, dateStr, false, 0);
     } else {
-      try {
-        await api.toggleHabitLog(habitId, dateStr, true, num);
-        loadHabits();
-      } catch (e) {
-        console.error(e);
-      }
+      stageChange(habitId, dateStr, true, num);
     }
   };
 
-  // Helper to get past 7 days ending with today
-  const getPast7Days = () => {
-    const days = [];
-    const now = new Date();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - i);
+  const handleSaveAll = async () => {
+    const entries = Object.values(pendingChanges);
+    if (entries.length === 0 || isSaving) return;
 
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      const dateStr = `${year}-${month}-${day}`;
+    setIsSaving(true);
+    setError('');
+    try {
+      await api.saveHabitLogsBatch(entries);
+      setPendingChanges({});
+      await loadHabits();
+      const timeStr = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      setSaveMessage(`Saved ${entries.length} ${entries.length === 1 ? 'change' : 'changes'} at ${timeStr}`);
+    } catch (e) {
+      console.error(e);
+      setError(e.message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDiscardChanges = () => {
+    setPendingChanges({});
+    setSaveMessage('');
+    setError('');
+  };
+
+  // Helper to get 7 days starting from the selected start date
+  const getWeekDays = () => {
+    const days = [];
+    const todayStr = toLocalDateString(new Date());
+    const [y, m, dayNumStart] = startDate.split('-').map(Number);
+    const baseDate = new Date(y, (m || 1) - 1, dayNumStart || 1);
+
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(baseDate);
+      d.setDate(baseDate.getDate() + i);
+
+      const dateStr = toLocalDateString(d);
       const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
-      const isToday = i === 0;
+      const monthName = d.toLocaleDateString('en-US', { month: 'short' });
+      const isToday = dateStr === todayStr;
 
       days.push({
         dateStr,
         dayName,
+        monthName,
         dayNum: d.getDate(),
         isToday
       });
@@ -156,14 +287,12 @@ export default function Habits() {
     return days;
   };
 
-  const past7Days = getPast7Days();
+  const weekDays = getWeekDays();
 
   const getLogForDate = (habit, dateStr) => {
-    if (!habit.logs) return null;
-    return habit.logs.find(l => {
-      const logDateStr = new Date(l.date).toISOString().split('T')[0];
-      return logDateStr === dateStr;
-    }) || null;
+    const pending = pendingChanges[`${habit.id}::${dateStr}`];
+    if (pending) return pending;
+    return getSavedLogForDate(habit, dateStr);
   };
 
   const isCompletedOnDate = (habit, dateStr) => {
@@ -173,14 +302,14 @@ export default function Habits() {
   };
 
   const getHabitPercentage = (habit) => {
-    if (!past7Days || past7Days.length === 0) return 0;
+    if (!weekDays || weekDays.length === 0) return 0;
     let completedCount = 0;
-    past7Days.forEach(day => {
+    weekDays.forEach(day => {
       if (isCompletedOnDate(habit, day.dateStr)) {
         completedCount++;
       }
     });
-    return Math.round((completedCount / past7Days.length) * 100);
+    return Math.round((completedCount / weekDays.length) * 100);
   };
 
   // Calculate detailed habit streak and analytics from full completion history
@@ -225,10 +354,10 @@ export default function Habits() {
     // Current streak
     let currentStreak = 0;
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = toLocalDateString(now);
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayStr = yesterday.toISOString().split('T')[0];
+    const yesterdayStr = toLocalDateString(yesterday);
 
     let startStr = null;
     if (completedSet.has(todayStr)) {
@@ -252,7 +381,9 @@ export default function Habits() {
 
     // Completion percentage across tracked period
     const createdAt = habit.createdAt ? new Date(habit.createdAt) : now;
-    const daysDiff = Math.max(1, Math.ceil((now - createdAt) / (1000 * 60 * 60 * 24)) + 1);
+    const startOfCreated = new Date(createdAt.getFullYear(), createdAt.getMonth(), createdAt.getDate());
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const daysDiff = Math.max(1, Math.round((startOfToday - startOfCreated) / (1000 * 60 * 60 * 24)) + 1);
     const totalDays = Math.max(daysDiff, habit.logs.length, 1);
     const completionPercentage = Math.min(100, Math.round((completedSet.size / totalDays) * 100));
 
@@ -268,7 +399,23 @@ export default function Habits() {
 
   return (
     <div>
-      <h1 style={{ marginBottom: '2rem' }}>Habits</h1>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '2rem' }}>
+        <div>
+          <h1 style={{ margin: 0 }}>Habits</h1>
+          <span style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>{formatDisplayDate()}</span>
+        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>
+          <span>Start date:</span>
+          <input
+            type="date"
+            value={startDate}
+            onChange={(e) => {
+              if (e.target.value) setStartDate(e.target.value);
+            }}
+            style={{ width: 'auto', padding: '0.4rem 0.65rem' }}
+          />
+        </label>
+      </div>
 
       {error && (
         <div style={{ backgroundColor: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '0.75rem 1rem', borderRadius: 'var(--radius-md)', marginBottom: '1rem', fontSize: '0.875rem' }}>
@@ -302,13 +449,31 @@ export default function Habits() {
                   </span>
                 </div>
               </div>
-              <button 
-                onClick={() => setSelectedHabitId(null)}
-                style={{ background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: '1.2rem' }}
-                title="Close Streak Stats"
-              >
-                ✕
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                <button
+                  onClick={() => handleStartEdit(selectedHabit)}
+                  className="btn btn-secondary"
+                  style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
+                  title="Edit Habit"
+                >
+                  <Pencil size={14} /> Edit
+                </button>
+                <button
+                  onClick={() => handleDelete(selectedHabit)}
+                  className="btn btn-danger"
+                  style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
+                  title="Remove Habit"
+                >
+                  <Trash2 size={14} /> Remove
+                </button>
+                <button 
+                  onClick={() => setSelectedHabitId(null)}
+                  style={{ background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', fontSize: '1.2rem' }}
+                  title="Close Streak Stats"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '1rem' }}>
@@ -371,7 +536,7 @@ export default function Habits() {
             <thead>
               <tr>
                 <th style={{ textAlign: 'left', padding: '0.75rem 1rem', color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Habit</th>
-                {past7Days.map(day => (
+                {weekDays.map(day => (
                   <th 
                     key={day.dateStr}
                     style={{
@@ -386,7 +551,7 @@ export default function Habits() {
                     }}
                   >
                     <div>{day.dayName}</div>
-                    <div style={{ fontSize: '0.75rem', opacity: 0.8 }}>{day.dayNum}</div>
+                    <div style={{ fontSize: '0.75rem', opacity: 0.8 }}>{day.monthName} {day.dayNum}</div>
                     {day.isToday && (
                       <div style={{ fontSize: '0.65rem', textTransform: 'uppercase', letterSpacing: '0.5px', marginTop: '2px', color: 'var(--accent-primary)' }}>
                         Today
@@ -394,6 +559,7 @@ export default function Habits() {
                     )}
                   </th>
                 ))}
+                <th style={{ textAlign: 'center', padding: '0.75rem 0.5rem', color: 'var(--text-secondary)', fontSize: '0.875rem', minWidth: '170px' }}>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -402,6 +568,7 @@ export default function Habits() {
                 const pct = getHabitPercentage(habit);
                 const isMeasurable = Boolean(habit.unit);
                 const isSelected = selectedHabitId === habit.id;
+                const isEditing = editingHabitId === habit.id;
 
                 return (
                   <tr 
@@ -413,17 +580,48 @@ export default function Habits() {
                       transition: 'all 0.2s ease'
                     }}
                   >
-                    {/* Left Side: Circular Progress + Habit Name (Clickable to select) */}
+                    {/* Left Side: Circular Progress + Habit Name (Clickable to select, inline form when editing) */}
                     <td 
-                      onClick={() => setSelectedHabitId(isSelected ? null : habit.id)}
+                      onClick={() => {
+                        if (!isEditing) setSelectedHabitId(isSelected ? null : habit.id);
+                      }}
                       style={{ 
                         padding: '1rem', 
                         borderRadius: 'var(--radius-md) 0 0 var(--radius-md)',
-                        cursor: 'pointer'
+                        cursor: isEditing ? 'default' : 'pointer',
+                        minWidth: isEditing ? '240px' : 'auto'
                       }}
-                      title="Click to view streak stats"
+                      title={isEditing ? undefined : 'Click to view streak stats'}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem' }}>
+                      {isEditing ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                          <input
+                            type="text"
+                            value={editName}
+                            onChange={e => setEditName(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') handleSaveEdit(habit.id);
+                              if (e.key === 'Escape') handleCancelEdit();
+                            }}
+                            placeholder="Habit name"
+                            autoFocus
+                            style={{ padding: '0.45rem 0.65rem', fontSize: '0.9rem' }}
+                          />
+                          <select
+                            value={editUnit}
+                            onChange={e => setEditUnit(e.target.value)}
+                            style={{ padding: '0.4rem 0.6rem', fontSize: '0.85rem' }}
+                          >
+                            <option value="">Checkbox (✓ / ✗)</option>
+                            <option value="miles">Distance (miles)</option>
+                            <option value="km">Distance (km)</option>
+                            <option value="pages">Pages (pages)</option>
+                            <option value="min">Minutes (min)</option>
+                            <option value="hours">Hours (hours)</option>
+                            <option value="count">Number (count)</option>
+                          </select>
+                        </div>
+                      ) : (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                           <CircularProgress percentage={pct} color={categoryColor} size={24} />
                           <div>
@@ -437,22 +635,13 @@ export default function Habits() {
                             )}
                           </div>
                         </div>
-                        <button 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDelete(habit.id);
-                          }} 
-                          title="Delete Habit"
-                          style={{ background: 'none', border: 'none', color: 'var(--text-tertiary)', cursor: 'pointer', padding: '4px' }}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
+                      )}
                     </td>
 
-                    {/* Right Side: Last 7 Days Grid Cells */}
-                    {past7Days.map(day => {
+                    {/* Right Side: 7-Day Grid Cells */}
+                    {weekDays.map(day => {
                       const log = getLogForDate(habit, day.dateStr);
+                      const isDirty = Boolean(pendingChanges[`${habit.id}::${day.dateStr}`]);
 
                       if (isMeasurable) {
                         const val = log && log.value !== null && log.value !== undefined ? log.value : 0;
@@ -470,13 +659,13 @@ export default function Habits() {
                           >
                             <button
                               onClick={() => handleToggleMeasurable(habit.id, day.dateStr, val, habit.unit)}
-                              title={`${habit.name} on ${day.dayName}: ${val} ${habit.unit}`}
+                              title={`${habit.name} on ${day.dayName}: ${val} ${habit.unit}${isDirty ? ' (unsaved)' : ''}`}
                               style={{
                                 width: '48px',
                                 height: '38px',
                                 borderRadius: 'var(--radius-sm)',
-                                border: 'none',
-                                backgroundColor: 'transparent',
+                                border: isDirty ? '1px solid var(--warning)' : 'none',
+                                backgroundColor: isDirty ? 'rgba(245, 158, 11, 0.12)' : 'transparent',
                                 cursor: 'pointer',
                                 display: 'flex',
                                 flexDirection: 'column',
@@ -518,14 +707,15 @@ export default function Habits() {
                           >
                             <button
                               onClick={() => handleToggleCheckbox(habit.id, day.dateStr, completed)}
-                              title={`${habit.name} on ${day.dayName} (${day.dateStr}): ${completed ? 'Completed' : 'Missed'}`}
+                              title={`${habit.name} on ${day.dayName} (${day.dateStr}): ${completed ? 'Completed' : 'Missed'}${isDirty ? ' (unsaved)' : ''}`}
                               style={{
                                 width: '38px',
                                 height: '38px',
                                 borderRadius: '50%',
-                                border: completed ? 'none' : '1px solid rgba(255, 255, 255, 0.08)',
+                                border: isDirty ? '2px solid var(--warning)' : (completed ? 'none' : '1px solid rgba(255, 255, 255, 0.08)'),
                                 backgroundColor: completed ? categoryColor : 'rgba(255, 255, 255, 0.03)',
                                 color: completed ? '#ffffff' : 'rgba(255, 255, 255, 0.25)',
+                                boxShadow: isDirty ? '0 0 0 2px rgba(245, 158, 11, 0.25)' : 'none',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
@@ -540,11 +730,125 @@ export default function Habits() {
                         );
                       }
                     })}
+                    {/* Rightmost Action Column: Edit & Remove Buttons */}
+                    <td
+                      style={{
+                        textAlign: 'center',
+                        padding: '0.5rem 0.75rem',
+                        borderRadius: '0 var(--radius-md) var(--radius-md) 0'
+                      }}
+                    >
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                        {isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEdit(habit.id)}
+                              className="btn btn-primary"
+                              disabled={!editName.trim() || isUpdatingHabit}
+                              style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
+                              title="Save changes"
+                            >
+                              <Save size={14} /> {isUpdatingHabit ? 'Saving...' : 'Save'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCancelEdit}
+                              className="btn btn-secondary"
+                              disabled={isUpdatingHabit}
+                              style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
+                              title="Cancel editing"
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEdit(habit)}
+                              className="btn btn-secondary"
+                              style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
+                              title={`Edit ${habit.name}`}
+                            >
+                              <Pencil size={14} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(habit)}
+                              className="btn btn-danger"
+                              style={{ padding: '0.4rem 0.75rem', fontSize: '0.8rem' }}
+                              title={`Remove ${habit.name}`}
+                            >
+                              <Trash2 size={14} /> Remove
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+
+          {/* Save Daily Habits Bar */}
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: '1rem',
+              marginTop: '1rem',
+              paddingTop: '1rem',
+              borderTop: '1px solid var(--border-color)'
+            }}
+          >
+            <div style={{ fontSize: '0.875rem' }}>
+              {pendingCount > 0 ? (
+                <span style={{ color: 'var(--warning)', fontWeight: '500' }}>
+                  ● {pendingCount} unsaved {pendingCount === 1 ? 'change' : 'changes'}
+                </span>
+              ) : saveMessage ? (
+                <span style={{ color: 'var(--success)', fontWeight: '500' }}>
+                  ✓ {saveMessage}
+                </span>
+              ) : (
+                <span style={{ color: 'var(--text-tertiary)' }}>
+                  All daily habits saved — click any cell to edit
+                </span>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+              {pendingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleDiscardChanges}
+                  className="btn btn-secondary"
+                  disabled={isSaving}
+                  style={{ padding: '0.6rem 1rem', fontSize: '0.9rem' }}
+                >
+                  <RotateCcw size={16} /> Discard
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveAll}
+                className="btn btn-primary"
+                disabled={pendingCount === 0 || isSaving}
+                style={{
+                  padding: '0.6rem 1.25rem',
+                  fontSize: '0.9rem',
+                  opacity: pendingCount === 0 || isSaving ? 0.5 : 1,
+                  cursor: pendingCount === 0 || isSaving ? 'not-allowed' : 'pointer'
+                }}
+              >
+                <Save size={16} /> {isSaving ? 'Saving...' : 'Save Habits'}
+              </button>
+            </div>
+          </div>
         </div>
       ) : (
         <div className="card" style={{ textAlign: 'center', padding: '4rem', color: 'var(--text-secondary)' }}>

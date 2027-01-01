@@ -1,6 +1,16 @@
 const prisma = require('../utils/prisma');
 
-const calculateAnalytics = async (userId, periodDays) => {
+const parseDateParam = (dateParam) => {
+  if (typeof dateParam === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateParam)) {
+    const parsed = new Date(`${dateParam}T00:00:00.000Z`);
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(dateParam)) {
+      return dateParam;
+    }
+  }
+  return new Date().toISOString().split('T')[0];
+};
+
+const calculateAnalytics = async (userId, periodDays, referenceDateStr) => {
   const habits = await prisma.habit.findMany({
     where: { userId }
   });
@@ -14,14 +24,14 @@ const calculateAnalytics = async (userId, periodDays) => {
     select: { date: true, habitId: true }
   });
 
-  const now = new Date();
-  const cutoffDate = new Date(now);
+  const todayStr = parseDateParam(referenceDateStr);
+  const endOfToday = new Date(`${todayStr}T23:59:59.999Z`);
+  const cutoffDate = new Date(`${todayStr}T00:00:00.000Z`);
   cutoffDate.setUTCDate(cutoffDate.getUTCDate() - (periodDays - 1));
-  cutoffDate.setUTCHours(0, 0, 0, 0);
 
   const completedLogsInPeriod = allLogs.filter(log => {
     const logDate = new Date(log.date);
-    return logDate >= cutoffDate && logDate <= now;
+    return logDate >= cutoffDate && logDate <= endOfToday;
   });
 
   const completedHabits = completedLogsInPeriod.length;
@@ -63,8 +73,7 @@ const calculateAnalytics = async (userId, periodDays) => {
 
   let currentStreak = 0;
   if (sortedDates.length > 0) {
-    const todayStr = now.toISOString().split('T')[0];
-    const yesterday = new Date(now);
+    const yesterday = new Date(`${todayStr}T00:00:00.000Z`);
     yesterday.setUTCDate(yesterday.getUTCDate() - 1);
     const yesterdayStr = yesterday.toISOString().split('T')[0];
 
@@ -100,7 +109,7 @@ const calculateAnalytics = async (userId, periodDays) => {
 
 const getWeeklyAnalytics = async (req, res) => {
   try {
-    const analytics = await calculateAnalytics(req.user.userId, 7);
+    const analytics = await calculateAnalytics(req.user.userId, 7, req.query.date);
     res.json(analytics);
   } catch (error) {
     console.error('Error fetching weekly analytics:', error);
@@ -110,7 +119,7 @@ const getWeeklyAnalytics = async (req, res) => {
 
 const getMonthlyAnalytics = async (req, res) => {
   try {
-    const analytics = await calculateAnalytics(req.user.userId, 30);
+    const analytics = await calculateAnalytics(req.user.userId, 30, req.query.date);
     res.json(analytics);
   } catch (error) {
     console.error('Error fetching monthly analytics:', error);

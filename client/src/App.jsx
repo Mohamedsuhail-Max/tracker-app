@@ -1,8 +1,9 @@
-import { BrowserRouter as Router, Routes, Route, Navigate, Link, useNavigate, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
 import { useState, useEffect } from 'react';
-import { Home, CheckSquare, Target, LogOut, LayoutDashboard } from 'lucide-react';
+import { CheckSquare, Target, LogOut, LayoutDashboard, History as HistoryIcon } from 'lucide-react';
 import Dashboard from './pages/Dashboard';
 import Habits from './pages/Habits';
+import History from './pages/History';
 import Goals from './pages/Goals';
 import Login from './pages/Login';
 
@@ -11,6 +12,7 @@ const Navbar = ({ onLogout }) => {
   const navItems = [
     { path: '/', label: 'Dashboard', icon: <LayoutDashboard size={20} /> },
     { path: '/habits', label: 'Habits', icon: <CheckSquare size={20} /> },
+    { path: '/history', label: 'History', icon: <HistoryIcon size={20} /> },
     { path: '/goals', label: 'Goals', icon: <Target size={20} /> },
   ];
 
@@ -42,14 +44,32 @@ const PrivateRoute = ({ children, isAuthenticated }) => {
   return isAuthenticated ? children : <Navigate to="/login" />;
 };
 
+const isTokenValid = (token) => {
+  if (!token) return false;
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return !payload.exp || payload.exp * 1000 > Date.now();
+  } catch {
+    return false;
+  }
+};
+
 function App() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const token = localStorage.getItem('token');
-    if (token) setIsAuthenticated(true);
+    if (isTokenValid(token)) {
+      setIsAuthenticated(true);
+    } else if (token) {
+      localStorage.removeItem('token');
+    }
     setLoading(false);
+
+    const handleUnauthorized = () => setIsAuthenticated(false);
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('auth:unauthorized', handleUnauthorized);
   }, []);
 
   const handleLogout = () => {
@@ -68,6 +88,7 @@ function App() {
             <Route path="/login" element={!isAuthenticated ? <Login onLogin={() => setIsAuthenticated(true)} /> : <Navigate to="/" />} />
             <Route path="/" element={<PrivateRoute isAuthenticated={isAuthenticated}><Dashboard /></PrivateRoute>} />
             <Route path="/habits" element={<PrivateRoute isAuthenticated={isAuthenticated}><Habits /></PrivateRoute>} />
+            <Route path="/history" element={<PrivateRoute isAuthenticated={isAuthenticated}><History /></PrivateRoute>} />
             <Route path="/goals" element={<PrivateRoute isAuthenticated={isAuthenticated}><Goals /></PrivateRoute>} />
           </Routes>
         </main>
